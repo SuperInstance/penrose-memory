@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "penrose-memory"
-version = "0.1.0"
+version = "0.2.0"
 description = "Aperiodic memory palace for AI agents. Navigate memories by distance + direction."
 readme = "README.md"
 license = {text = "MIT"}
@@ -13,6 +13,11 @@ keywords = ["penrose", "memory", "ai", "tiling", "aperiodic"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
+
+# Without this, setuptools sees the Rust `src/` folder, assumes a src-layout and
+# builds a package with no module in it.
+[tool.setuptools]
+packages = ["penrose_memory"]
 
 [project.urls]
 Repository = "https://github.com/SuperInstance/penrose-memory"

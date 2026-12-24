@@ -1,11 +1,12 @@
 //! # Penrose Memory
 //!
-//! Aperiodic memory palace for AI agents.
+//! A small in-memory store for AI agents that places each embedding on a 2D map.
 //!
-//! Embeddings are projected to 2D Penrose coordinates using golden-ratio hashing.
-//! The Fibonacci word determines tile bits (thick:thin → 1/φ). Matching rules
-//! verify valid positions. Recall uses dead reckoning: walk from query toward
-//! stored memories. 3-coloring for sharding, golden hierarchy (φ^k) for deflation.
+//! Every embedding is projected to two numbers by a fixed golden-angle
+//! projection, and `recall` returns the active memories nearest the query on
+//! that map. Two numbers cannot keep the neighbourhoods of high-dimensional
+//! vectors: this is **not** a substitute for nearest-neighbour search over the
+//! embeddings. See the README for measured recall.
 //!
 //! ## Quick Start
 //!
@@ -23,8 +24,8 @@
 //! assert_eq!(results[0].content, 42);
 //! ```
 
-pub mod cut_and_project;
 pub mod compiler;
+pub mod cut_and_project;
 pub mod tensor_tile;
 
 const PHI: f64 = 1.618033988749895;
@@ -50,16 +51,26 @@ impl std::fmt::Display for TileLifecycle {
 }
 
 /// Lamport clock for causal ordering across agents.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LamportClock {
     time: u64,
 }
 
 impl LamportClock {
-    pub fn new() -> Self { Self { time: 0 } }
-    pub fn tick(&mut self) -> u64 { self.time += 1; self.time }
-    pub fn merge(&mut self, remote: u64) -> u64 { self.time = self.time.max(remote) + 1; self.time }
-    pub fn now(&self) -> u64 { self.time }
+    pub fn new() -> Self {
+        Self { time: 0 }
+    }
+    pub fn tick(&mut self) -> u64 {
+        self.time += 1;
+        self.time
+    }
+    pub fn merge(&mut self, remote: u64) -> u64 {
+        self.time = self.time.max(remote) + 1;
+        self.time
+    }
+    pub fn now(&self) -> u64 {
+        self.time
+    }
 }
 
 /// A prediction about where a memory will be found.
@@ -92,8 +103,8 @@ struct Tile {
     content: u64,
     x: f64,
     y: f64,
-    color: u8,     // 3-coloring: 0, 1, or 2
-    level: u32,    // golden hierarchy level
+    color: u8,  // 3-coloring: 0, 1, or 2
+    level: u32, // golden hierarchy level
     lifecycle: TileLifecycle,
     lamport: u64,
 }
@@ -119,25 +130,33 @@ impl PenroseMemory {
         }
     }
 
-    /// Project an embedding to 2D Penrose coordinates using golden-ratio hashing.
+    /// Project an embedding to 2D.
     ///
-    /// Each dimension contributes a golden-angle rotated component, producing
-    /// an aperiodic 2D point from any embedding vector.
+    /// Linear projection: component `i` is laid along the direction
+    /// `i * golden_angle`. Extra components are ignored and missing ones count
+    /// as zero.
     fn project_to_2d(&self, embedding: &[f64]) -> (f64, f64) {
         let mut x = 0.0_f64;
         let mut y = 0.0_f64;
         let dim = self.embedding_dim.min(embedding.len());
 
         for i in 0..dim {
-            let val = if i < embedding.len() { embedding[i] } else { 0.0 };
+            let val = if i < embedding.len() {
+                embedding[i]
+            } else {
+                0.0
+            };
             let angle = (i as f64) * GOLDEN_ANGLE;
-            let magnitude = val.abs();
-            x += magnitude * angle.cos();
-            y += magnitude * angle.sin();
+            x += val * angle.cos();
+            y += val * angle.sin();
         }
 
         // Normalize by dimension to keep coordinates bounded
-        let scale = if dim > 0 { 1.0 / (dim as f64).sqrt() } else { 1.0 };
+        let scale = if dim > 0 {
+            1.0 / (dim as f64).sqrt()
+        } else {
+            1.0
+        };
         (x * scale, y * scale)
     }
 
@@ -156,11 +175,9 @@ impl PenroseMemory {
         next != current
     }
 
-    /// Compute the 3-coloring of a lattice position.
+    /// A label in {0, 1, 2} for a lattice position, from a hash mod 3.
     ///
-    /// Uses a hash mod 3 to assign one of three colors.
-    /// For valid Penrose-like tilings, every tile gets a unique color
-    /// such that no two adjacent same-color tiles exist.
+    /// This is not a graph colouring: neighbouring positions can share a label.
     fn three_color(&self, qx: i64, qy: i64) -> u8 {
         let hash = (qx.wrapping_mul(0x517CC1B727220A95u64 as i64))
             .wrapping_add(qy.wrapping_mul(0x9E3779B97F4A7C15u64 as i64));
@@ -170,10 +187,7 @@ impl PenroseMemory {
     /// Quantize continuous 2D coordinates to a lattice position.
     fn quantize(&self, x: f64, y: f64) -> (i64, i64) {
         let scale = PHI;
-        (
-            (x / scale).round() as i64,
-            (y / scale).round() as i64,
-        )
+        ((x / scale).round() as i64, (y / scale).round() as i64)
     }
 
     /// Compute Euclidean distance between two 2D points.
@@ -211,67 +225,32 @@ impl PenroseMemory {
         id
     }
 
-    /// Recall memories by dead reckoning from a query embedding.
+    /// Recall active memories, nearest first in the 2D projection.
     ///
-    /// Projects the query to 2D, then finds the closest stored tiles.
-    /// Dead reckoning: we walk from the query point toward stored memories,
-    /// measuring distance and confidence at each step.
-    ///
-    /// `max_steps` controls how many intermediate waypoints to check along
-    /// the path to each candidate.
-    pub fn recall(&self, query: &[f64], max_steps: usize) -> Vec<RecallResult> {
-        if self.tiles.is_empty() {
-            return Vec::new();
-        }
-
+    /// Returns every active tile, ordered by distance from the projected query;
+    /// `confidence` is `exp(-distance^2 / 8)`. `max_steps` is ignored and kept
+    /// only so existing callers still compile.
+    pub fn recall(&self, query: &[f64], _max_steps: usize) -> Vec<RecallResult> {
         let (qx, qy) = self.project_to_2d(query);
 
-        let mut results: Vec<RecallResult> = self.tiles.iter()
+        let mut results: Vec<RecallResult> = self
+            .tiles
+            .iter()
             .filter(|t| t.lifecycle == TileLifecycle::Active)
             .map(|tile| {
-            let dist = Self::euclidean_distance(qx, qy, tile.x, tile.y);
-            let heading = Self::heading_to(qx, qy, tile.x, tile.y);
-
-            // Confidence from distance: 1.0 at zero distance, decaying with distance
-            // Using a Gaussian-like falloff
-            let sigma = 2.0; // scale parameter
-            let confidence = (-dist * dist / (2.0 * sigma * sigma)).exp();
-
-            // Dead reckoning: verify path by checking intermediate points
-            let mut path_confidence = 1.0;
-            if max_steps > 0 && dist > 0.0 {
-                let mut verified = 0usize;
-                let mut total = 0usize;
-                for step in 1..=max_steps {
-                    let t = step as f64 / (max_steps + 1) as f64;
-                    let ix = qx + t * (tile.x - qx);
-                    let iy = qy + t * (tile.y - qy);
-                    let (iqx, iqy) = self.quantize(ix, iy);
-
-                    // Check matching rule at intermediate point
-                    let bit = self.tile_bit(iqx, iqy);
-                    let neighbors = [
-                        (iqx + 1, iqy), (iqx - 1, iqy),
-                        (iqx, iqy + 1), (iqx, iqy - 1),
-                    ];
-                    let any_diff = neighbors.iter().any(|&(nx, ny)| self.tile_bit(nx, ny) != bit);
-                    if any_diff { verified += 1; }
-                    total += 1;
+                let dist = Self::euclidean_distance(qx, qy, tile.x, tile.y);
+                let sigma = 2.0;
+                RecallResult {
+                    tile_id: tile.tile_id,
+                    content: tile.content,
+                    confidence: (-dist * dist / (2.0 * sigma * sigma)).exp(),
+                    distance: dist,
+                    heading: Self::heading_to(qx, qy, tile.x, tile.y),
                 }
-                path_confidence = if total > 0 { verified as f64 / total as f64 } else { 1.0 };
-            }
+            })
+            .collect();
 
-            RecallResult {
-                tile_id: tile.tile_id,
-                content: tile.content,
-                confidence: confidence * path_confidence,
-                distance: dist,
-                heading,
-            }
-        }).collect();
-
-        // Sort by confidence descending (closest first)
-        results.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
+        results.sort_by(|a, b| a.distance.total_cmp(&b.distance));
         results
     }
 
@@ -279,7 +258,7 @@ impl PenroseMemory {
     ///
     /// Dead reckoning navigation: start from the given tile, walk the specified
     /// distance at the given heading, and find tiles near the destination.
-    /// Returns tile IDs of tiles found within the arrival radius.
+    /// Returns IDs of active tiles found within the arrival radius.
     pub fn navigate(&self, tile_id: u64, distance: f64, heading: f64) -> Vec<u64> {
         let start = match self.tiles.iter().find(|t| t.tile_id == tile_id) {
             Some(t) => (t.x, t.y),
@@ -293,8 +272,12 @@ impl PenroseMemory {
         // Arrival radius scales with φ
         let arrival_radius = PHI * 0.5;
 
-        self.tiles.iter()
+        self.tiles
+            .iter()
             .filter(|t| {
+                if t.lifecycle != TileLifecycle::Active {
+                    return false;
+                }
                 let d = Self::euclidean_distance(dest_x, dest_y, t.x, t.y);
                 d <= arrival_radius
             })
@@ -304,9 +287,9 @@ impl PenroseMemory {
 
     /// Consolidate (deflate) old memories using golden hierarchy.
     ///
-    /// Tiles at level 0 that are close together (within φ^1 distance) are
+    /// Active level-0 tiles that are close together (within φ of each other) are
     /// merged into a single tile at level 1. The merged content is XOR'd.
-    /// Returns the number of tiles removed.
+    /// Superseded and retracted tiles are left as they are.
     pub fn consolidate(&mut self) {
         if self.tiles.len() < 2 {
             return;
@@ -319,7 +302,10 @@ impl PenroseMemory {
         let mut new_tiles: Vec<Tile> = Vec::new();
 
         for i in 0..self.tiles.len() {
-            if merged[i] || self.tiles[i].level > 0 {
+            if merged[i]
+                || self.tiles[i].level > 0
+                || self.tiles[i].lifecycle != TileLifecycle::Active
+            {
                 continue;
             }
 
@@ -329,15 +315,17 @@ impl PenroseMemory {
             let mut cluster_size = 1usize;
             let mut cluster_ids = vec![i];
 
-            for j in (i + 1)..self.tiles.len() {
-                if merged[j] || self.tiles[j].level > 0 {
+            for (j, other) in self.tiles.iter().enumerate().skip(i + 1) {
+                if merged[j] || other.level > 0 || other.lifecycle != TileLifecycle::Active {
                     continue;
                 }
-                let d = Self::euclidean_distance(cluster_x, cluster_y, self.tiles[j].x, self.tiles[j].y);
+                let d = Self::euclidean_distance(cluster_x, cluster_y, other.x, other.y);
                 if d < merge_distance {
-                    cluster_content ^= self.tiles[j].content;
-                    cluster_x = (cluster_x * cluster_size as f64 + self.tiles[j].x) / (cluster_size + 1) as f64;
-                    cluster_y = (cluster_y * cluster_size as f64 + self.tiles[j].y) / (cluster_size + 1) as f64;
+                    cluster_content ^= other.content;
+                    cluster_x =
+                        (cluster_x * cluster_size as f64 + other.x) / (cluster_size + 1) as f64;
+                    cluster_y =
+                        (cluster_y * cluster_size as f64 + other.y) / (cluster_size + 1) as f64;
                     cluster_size += 1;
                     cluster_ids.push(j);
                 }
@@ -363,7 +351,9 @@ impl PenroseMemory {
         }
 
         // Remove merged tiles, keep unmerged and new
-        let mut kept: Vec<Tile> = self.tiles.drain(..)
+        let mut kept: Vec<Tile> = self
+            .tiles
+            .drain(..)
             .enumerate()
             .filter(|(i, _)| !merged[*i])
             .map(|(_, t)| t)
@@ -382,11 +372,16 @@ impl PenroseMemory {
     pub fn matching_rule_holds(&self, qx: i64, qy: i64) -> bool {
         let bit = self.tile_bit(qx, qy);
         let neighbors = [
-            (qx + 1, qy), (qx - 1, qy),
-            (qx, qy + 1), (qx, qy - 1),
-            (qx + 1, qy - 1), (qx - 1, qy + 1),
+            (qx + 1, qy),
+            (qx - 1, qy),
+            (qx, qy + 1),
+            (qx, qy - 1),
+            (qx + 1, qy - 1),
+            (qx - 1, qy + 1),
         ];
-        neighbors.iter().any(|&(nx, ny)| self.tile_bit(nx, ny) != bit)
+        neighbors
+            .iter()
+            .any(|&(nx, ny)| self.tile_bit(nx, ny) != bit)
     }
 
     /// Get the golden-ratio hash bit for a position.
@@ -429,7 +424,8 @@ impl PenroseMemory {
 
     /// Get only active tile IDs.
     pub fn active_tile_ids(&self) -> Vec<u64> {
-        self.tiles.iter()
+        self.tiles
+            .iter()
             .filter(|t| t.lifecycle == TileLifecycle::Active)
             .map(|t| t.tile_id)
             .collect()
@@ -437,21 +433,34 @@ impl PenroseMemory {
 
     /// Count tiles by lifecycle state.
     pub fn lifecycle_stats(&self) -> (usize, usize, usize) {
-        let active = self.tiles.iter().filter(|t| t.lifecycle == TileLifecycle::Active).count();
-        let superseded = self.tiles.iter().filter(|t| t.lifecycle == TileLifecycle::Superseded).count();
-        let retracted = self.tiles.iter().filter(|t| t.lifecycle == TileLifecycle::Retracted).count();
+        let active = self
+            .tiles
+            .iter()
+            .filter(|t| t.lifecycle == TileLifecycle::Active)
+            .count();
+        let superseded = self
+            .tiles
+            .iter()
+            .filter(|t| t.lifecycle == TileLifecycle::Superseded)
+            .count();
+        let retracted = self
+            .tiles
+            .iter()
+            .filter(|t| t.lifecycle == TileLifecycle::Retracted)
+            .count();
         (active, superseded, retracted)
     }
 
     // ── Simulation-First Predictions (v1.1.0) ──────────────
 
-    /// Predict where a memory will be found before walking there.
-    /// Uses the same projection as recall but without executing the walk.
+    /// Predict the tile `recall` will return first, without building the list.
     pub fn predict_recall(&self, query: &[f64], clock: &mut LamportClock) -> MemoryPrediction {
         let (qx, qy) = self.project_to_2d(query);
 
         // Find closest active tile without walking
-        let best = self.tiles.iter()
+        let best = self
+            .tiles
+            .iter()
             .filter(|t| t.lifecycle == TileLifecycle::Active)
             .min_by(|a, b| {
                 let da = Self::euclidean_distance(qx, qy, a.x, a.y);
@@ -482,7 +491,11 @@ impl PenroseMemory {
     }
 
     /// Confirm a prediction against actual recall results.
-    pub fn confirm_prediction(&self, prediction: &mut MemoryPrediction, actual: &[RecallResult]) -> bool {
+    pub fn confirm_prediction(
+        &self,
+        prediction: &mut MemoryPrediction,
+        actual: &[RecallResult],
+    ) -> bool {
         if let (Some(pred_id), Some(first)) = (prediction.predicted_tile_id, actual.first()) {
             prediction.actual_tile_id = Some(first.tile_id);
             prediction.actual_distance = Some(first.distance);
@@ -539,7 +552,10 @@ mod tests {
         // Slightly perturbed query
         let results = pm.recall(&[1.01, 2.01, 3.01, 4.01], 3);
         assert!(!results.is_empty());
-        assert!(results[0].distance < 0.1, "Nearby embeddings should be close");
+        assert!(
+            results[0].distance < 0.1,
+            "Nearby embeddings should be close"
+        );
         assert_eq!(results[0].content, 100);
     }
 
@@ -556,7 +572,11 @@ mod tests {
         }
         // Most positions should satisfy matching rules (at least 80%)
         let ratio = valid as f64 / total as f64;
-        assert!(ratio > 0.75, "Matching rules should hold at most positions, got {}", ratio);
+        assert!(
+            ratio > 0.75,
+            "Matching rules should hold at most positions, got {}",
+            ratio
+        );
     }
 
     // 5. Fibonacci ratio → 1/φ
@@ -569,7 +589,8 @@ mod tests {
         assert!(
             (ratio - INV_PHI).abs() < 0.03,
             "Ratio {:.4} should approach 1/φ ≈ {:.4}",
-            ratio, INV_PHI
+            ratio,
+            INV_PHI
         );
     }
 
@@ -584,7 +605,10 @@ mod tests {
             colors[c] = true;
         }
         // All 3 colors should appear
-        assert!(colors[0] && colors[1] && colors[2], "All 3 colors should appear");
+        assert!(
+            colors[0] && colors[1] && colors[2],
+            "All 3 colors should appear"
+        );
     }
 
     // 7. Consolidation reduces count
@@ -599,7 +623,12 @@ mod tests {
         let before = pm.len();
         pm.consolidate();
         let after = pm.len();
-        assert!(after < before, "Consolidation should reduce tile count: {} -> {}", before, after);
+        assert!(
+            after < before,
+            "Consolidation should reduce tile count: {} -> {}",
+            before,
+            after
+        );
     }
 
     // 8. Region fingerprints are unique
@@ -619,7 +648,11 @@ mod tests {
             fingerprints.insert(fp);
         }
         // Should have many unique fingerprints (aperiodic = many distinct neighborhoods)
-        assert!(fingerprints.len() > 50, "Should have many unique fingerprints, got {}", fingerprints.len());
+        assert!(
+            fingerprints.len() > 50,
+            "Should have many unique fingerprints, got {}",
+            fingerprints.len()
+        );
     }
 
     // 9. Aperiodic patterns (no periodicity)
@@ -637,7 +670,11 @@ mod tests {
                     break;
                 }
             }
-            assert!(!periodic, "Pattern should not be periodic with period {}", period);
+            assert!(
+                !periodic,
+                "Pattern should not be periodic with period {}",
+                period
+            );
         }
     }
 
@@ -656,7 +693,10 @@ mod tests {
         let id = pm.store(&[1.0, 0.0, 0.0, 0.0], 10);
         // Navigate from the stored tile
         let results = pm.navigate(id, 0.0, 0.0);
-        assert!(results.contains(&id), "Zero-distance navigation should find the same tile");
+        assert!(
+            results.contains(&id),
+            "Zero-distance navigation should find the same tile"
+        );
     }
 
     // 12. Large embedding (1536 dims) works
@@ -698,7 +738,8 @@ mod tests {
         assert!(
             close[0].confidence > far[0].confidence,
             "Close confidence ({}) should be > far confidence ({})",
-            close[0].confidence, far[0].confidence
+            close[0].confidence,
+            far[0].confidence
         );
     }
 
@@ -737,7 +778,10 @@ mod tests {
         pm.supersede_tile(id1);
 
         let results = pm.recall(&[1.0, 0.0, 0.0, 0.0], 3);
-        assert!(!results.iter().any(|r| r.tile_id == id1), "Superseded tile should not appear in recall");
+        assert!(
+            !results.iter().any(|r| r.tile_id == id1),
+            "Superseded tile should not appear in recall"
+        );
 
         let (active, sup, _) = pm.lifecycle_stats();
         assert_eq!(active, 1);
@@ -753,7 +797,10 @@ mod tests {
         assert!(retracted);
 
         let results = pm.recall(&[1.0, 0.0, 0.0, 0.0], 3);
-        assert!(results.is_empty(), "Retracted tile should not appear in recall");
+        assert!(
+            results.is_empty(),
+            "Retracted tile should not appear in recall"
+        );
     }
 
     #[test]

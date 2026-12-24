@@ -2,13 +2,12 @@
 //!
 //! The paper claims 16× throughput on AVX-512. This bench measures
 //! what LLVM actually delivers for simple loops that *should* auto-vectorize.
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{black_box, criterion_group, criterion_main, Criterion};
 
 /// Flat tensor data for 10,000 tiles (Thick = 25 f32s each, Thin = 24 f32s each).
 /// We use a single contiguous buffer of f32 to maximize auto-vectorization.
 const N_TILES: usize = 10_000;
 const ELEMENTS_PER_TILE_THICK: usize = 25; // 5×5
-const ELEMENTS_PER_TILE_THIN: usize = 24;  // 3×8
 
 fn generate_flat_tensors(n: usize, elements: usize) -> Vec<f32> {
     let mut data = Vec::with_capacity(n * elements);
@@ -44,12 +43,9 @@ fn scalar_threshold(data: &mut [f32], threshold: f32) {
 
 #[inline(always)]
 fn auto_vec_threshold(data: &mut [f32], threshold: f32) {
-    let len = data.len();
-    // Ensure the loop bound is known to the optimizer.
-    for i in 0..len {
+    for v in data.iter_mut() {
         // Branchless: mask + blend — LLVM prefers this for auto-vec.
-        let v = data[i];
-        data[i] = if v < threshold { 0.0 } else { v };
+        *v = if *v < threshold { 0.0 } else { *v };
     }
 }
 
@@ -82,7 +78,8 @@ fn scalar_fill(data: &mut [f32], tile_count: usize, rows: usize, cols: usize) {
         for i in 0..rows {
             for j in 0..cols {
                 let idx = base + i * cols + j;
-                let val = a + (i as f32 / rows as f32)
+                let val = a
+                    + (i as f32 / rows as f32)
                     + (2.0 * std::f32::consts::PI * j as f32 / cols as f32).sin();
                 data[idx] = val;
             }
@@ -101,7 +98,8 @@ fn auto_vec_fill(data: &mut [f32], tile_count: usize, rows: usize, cols: usize) 
         for i in 0..rows {
             for j in 0..cols {
                 let idx = base + i * cols + j;
-                let val = a + (i as f32 / rows as f32)
+                let val = a
+                    + (i as f32 / rows as f32)
                     + (2.0 * std::f32::consts::PI * j as f32 / cols as f32).sin();
                 data[idx] = val;
             }
@@ -112,7 +110,7 @@ fn auto_vec_fill(data: &mut [f32], tile_count: usize, rows: usize, cols: usize) 
 fn bench_threshold_scalar_vs_auto(c: &mut Criterion) {
     let mut group = c.benchmark_group("threshold_scalar_vs_auto");
 
-    let total = N_TILES * ELEMENTS_PER_TILE_THICK;
+    let _total = N_TILES * ELEMENTS_PER_TILE_THICK;
 
     // Scalar
     let mut data_s = generate_flat_tensors(N_TILES, ELEMENTS_PER_TILE_THICK);
@@ -138,19 +136,15 @@ fn bench_threshold_scalar_vs_auto(c: &mut Criterion) {
 fn bench_l1_norm_scalar_vs_auto(c: &mut Criterion) {
     let mut group = c.benchmark_group("l1_norm_scalar_vs_auto");
 
-    let total = N_TILES * ELEMENTS_PER_TILE_THICK;
+    let _total = N_TILES * ELEMENTS_PER_TILE_THICK;
     let data = generate_flat_tensors(N_TILES, ELEMENTS_PER_TILE_THICK);
 
     group.bench_function("scalar", |b| {
-        b.iter(|| {
-            black_box(scalar_l1_norm(&data))
-        });
+        b.iter(|| black_box(scalar_l1_norm(&data)));
     });
 
     group.bench_function("auto_vec", |b| {
-        b.iter(|| {
-            black_box(auto_vec_l1_norm(&data))
-        });
+        b.iter(|| black_box(auto_vec_l1_norm(&data)));
     });
 
     group.finish();

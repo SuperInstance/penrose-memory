@@ -2,26 +2,58 @@
 
 Aperiodic memory palace for AI agents. Navigate memories by **distance + direction** on a Penrose floor.
 
+> **Read this before relying on recall.** Each embedding is reduced to two
+> numbers, and `recall` searches those. For real embedding sizes it does **not**
+> find the nearest embeddings. See [Measured recall](#measured-recall).
+
 ## How It Works
 
-1. **Project**: Embeddings → 2D Penrose coordinates via golden-ratio hashing
-2. **Store**: Place memories on the floor at projected coordinates
-3. **Recall**: Dead-reckon from query toward stored memories
-4. **Navigate**: Walk from any tile by distance + heading
-5. **Consolidate**: Merge nearby memories using golden hierarchy (φ^k)
+1. **Project**: each component of the embedding is laid along its own golden-angle direction, and the sum is a point in 2D
+2. **Store**: the memory is placed on the floor at that point
+3. **Recall**: active memories are returned nearest first, by distance on the floor
+4. **Navigate**: walk from any tile by distance + heading
+5. **Consolidate**: merge active memories that sit within φ of each other
 
-The Fibonacci word determines tile bits (thick:thin → 1/φ). Matching rules verify valid positions. 3-coloring enables sharding.
+Each lattice position also carries a golden-ratio hash bit (about 1/φ of them set) and a label in {0, 1, 2}. They are deterministic labels, not the matching rules or a graph colouring of a Penrose tiling: neighbours can share a label, and `recall` uses neither.
+
+## Measured recall
+
+`cargo run --release --example recall_benchmark`: 1,000 unit vectors, 200 queries, seed 42, ground truth by cosine similarity in the full space. "Clustered" is 20 clusters of 50.
+
+| data | dim | recall@1 | recall@10 | true nearest is in the top 100 |
+|------|----:|---------:|----------:|-------------------------------:|
+| random | 2 | 100.0% | 99.8% | 100.0% |
+| random | 8 | 1.0% | 6.9% | 68.5% |
+| clustered | 8 | 0.0% | 12.2% | 83.0% |
+| random | 64 | 0.5% | 1.7% | 18.5% |
+| clustered | 64 | 0.5% | 6.2% | 46.0% |
+| random | 384 | 0.0% | 1.4% | 15.0% |
+| clustered | 384 | 1.5% | 6.2% | 46.5% |
+| random | 1536 | 0.5% | 1.1% | 12.0% |
+| clustered | 1536 | 1.0% | 7.5% | 53.0% |
+| *chance* | | *0.1%* | *1.0%* | *10.0%* |
+
+In short: on random vectors of 64 dimensions or more it is barely better than guessing. On clustered vectors it keeps some coarse grouping, but it still almost never returns the true nearest neighbour first. Two numbers cannot hold the neighbourhoods of a high-dimensional space. If you need nearest neighbours, search the full embeddings and use this floor only as a 2D map.
+
+Versions up to 1.1.0 were worse: they dropped the sign of every component (so `v` and `-v` landed on the same spot) and ordered results partly by a hash, and scored at chance in every row, including dim 2.
 
 ## Install
 
 ```toml
 [dependencies]
-penrose-memory = "1.0.0"
+penrose-memory = "1.1.0"  # the fixes described here are 1.2.0, not yet on crates.io
 ```
 
-Python:
+To get 1.2.0 now:
+
+```toml
+[dependencies]
+penrose-memory = { git = "https://github.com/SuperInstance/penrose-memory" }
+```
+
+Python (not on PyPI; install from the repository):
 ```bash
-pip install penrose-memory
+pip install git+https://github.com/SuperInstance/penrose-memory
 ```
 
 ## Quick Start (Rust)
@@ -29,13 +61,13 @@ pip install penrose-memory
 ```rust
 use penrose_memory::PenroseMemory;
 
-let mut pm = PenroseMemory::new(1536);
+let mut pm = PenroseMemory::new(4);
 
 // Store an embedding with content
-let id = pm.store(&embedding, 42);
+let id = pm.store(&[0.1, 0.2, 0.3, 0.4], 42);
 
-// Recall by nearest embedding
-let results = pm.recall(&query, 5);
+// Recall, nearest first on the floor (the second argument is ignored)
+let results = pm.recall(&[0.1, 0.2, 0.3, 0.39], 5);
 for r in &results {
     println!("id={} conf={:.3} dist={:.3}", r.tile_id, r.confidence, r.distance);
 }
@@ -52,13 +84,13 @@ pm.consolidate();
 ```python
 from penrose_memory import PenroseMemory
 
-pm = PenroseMemory(embedding_dim=1536)
+pm = PenroseMemory(embedding_dim=4)
 
 # Store text with embedding
-tile_id = pm.store("hello world", embedding)
+tile_id = pm.store("hello world", [0.1, 0.2, 0.3, 0.4])
 
-# Recall by query embedding
-results = pm.recall(query_embedding, max_steps=5)
+# Recall, nearest first on the floor
+results = pm.recall([0.1, 0.2, 0.3, 0.39])
 for r in results:
     print(r["text"], r["confidence"], r["distance"])
 
@@ -69,6 +101,8 @@ nearby = pm.navigate(tile_id, distance=2.5, heading=0.785)
 removed = pm.consolidate()
 ```
 
+The Python package is a separate pure-Python port. It has no lifecycle, prediction or clock features; `consolidate` there joins texts with `" | "`.
+
 ## API
 
 ### Rust
@@ -77,10 +111,12 @@ removed = pm.consolidate()
 |--------|-------------|
 | `new(dim)` | Create with embedding dimension |
 | `store(&[f64], u64) -> u64` | Store embedding + content, returns tile_id |
-| `recall(&[f64], steps) -> Vec<RecallResult>` | Recall by dead reckoning |
+| `recall(&[f64], steps) -> Vec<RecallResult>` | All active memories, nearest first (`steps` ignored) |
 | `navigate(id, dist, heading) -> Vec<u64>` | Navigate from tile |
 | `consolidate()` | Merge nearby memories |
-| `len() -> usize` | Memory count |
+| `len() -> usize` | Tile count, including retired tiles |
+| `supersede_tile(id)` / `retract_tile(id)` | Retire a memory; it leaves recall, navigation and consolidation |
+| `predict_recall(query, clock)` / `confirm_prediction(..)` | Predict the first result and check it |
 
 ### Python
 
@@ -88,22 +124,25 @@ removed = pm.consolidate()
 |--------|-------------|
 | `__init__(embedding_dim=1536)` | Create with embedding dimension |
 | `store(text, embedding) -> int` | Store text + embedding |
-| `recall(query_embedding, max_steps=5) -> list` | Recall by dead reckoning |
+| `recall(query_embedding, max_steps=5) -> list` | All memories, nearest first (`max_steps` ignored) |
 | `navigate(tile_id, distance, heading) -> list` | Navigate from tile |
 | `consolidate() -> int` | Merge nearby memories |
 | `__len__()` | Memory count |
 
+## Also in the crate
+
+`cut_and_project`, `compiler` and `tensor_tile` are experiments that `PenroseMemory` does not use. They scan a lattice cube, so their cost grows as `(2r+1)^dim` and they suit only a few dimensions. Their point sets are not the Penrose tiling.
+
 ## Tests
 
-**Rust**: 15 tests covering roundtrip, aperiodicity, Fibonacci ratio, 3-coloring, consolidation, navigation, large embeddings, confidence decay, and more.
-
-**Python**: 10 tests covering the same core functionality.
+```bash
+cargo test   # Rust
+pytest       # Python
+```
 
 ## The Penrose Tiling
 
-A Penrose tiling is an aperiodic tiling — it covers the plane without ever repeating. The tiles come in two shapes (kite and dart, or thick and thin rhombi) arranged according to matching rules that forbid periodic patterns. This non-repeating structure means every location in the memory palace is unique and addressable by both distance and direction, unlike a regular grid where many positions look identical.
-
-The golden ratio (φ ≈ 1.618) governs the tiling: the ratio of thick to thin tiles is φ, the Fibonacci word determines tile placement, and the consolidation hierarchy uses powers of φ as distance thresholds. This gives Penrose Memory a natural multi-scale structure — memories cluster at every scale without ever forming a rigid lattice.
+A Penrose tiling is an aperiodic tiling: it covers the plane without ever repeating, using two tile shapes (kite and dart, or thick and thin rhombi) and matching rules that forbid periodic patterns. In the true tiling the ratio of the two tile counts is φ. That tiling is the inspiration here. This crate borrows the golden angle and the golden ratio, but it does not construct the tiling: `recall` works on continuous 2D points, and lattice positions are a square grid of spacing φ.
 
 ## Related Repos
 

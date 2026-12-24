@@ -180,3 +180,28 @@ def test_large_embedding():
     tid = pm.store("big", emb)
     results = pm.recall(emb)
     assert results[0]["text"] == "big"
+
+
+# ─── Regressions ───────────────────────────────────────────────────────────────
+
+def test_opposite_embeddings_are_different_places():
+    pm = PenroseMemory(embedding_dim=4)
+    pm.store("plus", [1.0, 2.0, 3.0, 4.0])
+    pm.store("minus", [-1.0, -2.0, -3.0, -4.0])
+    assert pm.recall([-1.0, -2.0, -3.0, -4.0])[0]["text"] == "minus"
+
+
+def test_recall_is_ordered_by_distance():
+    pm = PenroseMemory(embedding_dim=8)
+    for i in range(200):
+        pm.store(str(i), [math.sin(i * 7 + j * 3) * 5 for j in range(8)])
+    distances = [r["distance"] for r in pm.recall([1.0] * 8)]
+    assert distances == sorted(distances)
+
+
+def test_lattice_labels_match_rust():
+    """The same table is asserted in tests/recall.rs."""
+    pm = PenroseMemory(embedding_dim=4)
+    for x, y, bit, color in [(7, -3, True, 0), (12345, 678, True, 2),
+                             (-40, -99, False, 2), (3, 1_000_000, True, 1)]:
+        assert (pm._tile_bit(x, y), pm._three_color(x, y)) == (bit, color)
