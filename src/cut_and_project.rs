@@ -8,6 +8,8 @@
 //! lattice coordinates, not the shape of a rhomb.
 
 #[allow(dead_code)]
+// std has no GOLDEN_RATIO on the toolchains this crate supports.
+#[allow(clippy::approx_constant)]
 const PHI: f64 = 1.618033988749895;
 #[allow(dead_code)]
 const INV_PHI: f64 = 0.618033988749895;
@@ -176,13 +178,9 @@ impl CutAndProjectCompiler {
                     .map(|row| row.iter().zip(&vec).map(|(c, v)| c * v).sum())
                     .collect();
                 // Deflate: subtract previously found components.
-                for prev in 0..comp {
-                    let dot: f64 = new_vec
-                        .iter()
-                        .zip(&self.projection[prev])
-                        .map(|(a, b)| a * b)
-                        .sum();
-                    for (n, p) in new_vec.iter_mut().zip(&self.projection[prev]) {
+                for found in self.projection.iter().take(comp) {
+                    let dot: f64 = new_vec.iter().zip(found).map(|(a, b)| a * b).sum();
+                    for (n, p) in new_vec.iter_mut().zip(found) {
                         *n -= dot * p;
                     }
                 }

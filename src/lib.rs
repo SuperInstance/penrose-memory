@@ -28,6 +28,8 @@ pub mod compiler;
 pub mod cut_and_project;
 pub mod tensor_tile;
 
+// std has no GOLDEN_RATIO on the toolchains this crate supports.
+#[allow(clippy::approx_constant)]
 const PHI: f64 = 1.618033988749895;
 const INV_PHI: f64 = 0.618033988749895;
 const GOLDEN_ANGLE: f64 = 2.399963229728653; // π(3 − √5)
