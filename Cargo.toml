@@ -1,6 +1,6 @@
 [package]
 name = "penrose-memory"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 description = "Aperiodic memory palace for AI agents with tile lifecycle, simulation-first predictions, and Lamport clocks."
 license = "MIT"

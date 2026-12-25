@@ -2,6 +2,20 @@
 
 Aperiodic memory palace for AI agents. Navigate memories by **distance + direction** on a Penrose floor.
 
+## Version history
+
+Latest release: **1.2.2** — [docs.rs](https://docs.rs/penrose-memory) · [source](https://github.com/SuperInstance/penrose-memory) · [CHANGELOG](CHANGELOG.md)
+
+| Version | Released | What changed |
+|---|---|---|
+| 1.2.2 | 2026-12-25 | Released 2026-12-25. |
+| 1.2.1 | 2026-12-25 | README: install instructions, the latest version, and a version history. |
+| 1.2.0 | 2026-12-25 | The 2D projection keeps the sign of each component. `v` and `-v` used to land on the same point. With the next item, this left recall at cha |
+| 1.1.0 | 2026-05-23 | Released 2026-05-23. |
+| 1.0.0 | 2026-05-13 | Released 2026-05-13. |
+
+
+
 > **Read this before relying on recall.** Each embedding is reduced to two
 > numbers, and `recall` searches those. For real embedding sizes it does **not**
 > find the nearest embeddings. See [Measured recall](#measured-recall).
@@ -41,10 +55,10 @@ Versions up to 1.1.0 were worse: they dropped the sign of every component (so `v
 
 ```toml
 [dependencies]
-penrose-memory = "1.1.0"  # the fixes described here are 1.2.0, not yet on crates.io
+penrose-memory = "1.2.2"
 ```
 
-To get 1.2.0 now:
+To get 1.2.2 now:
 
 ```toml
 [dependencies]
@@ -155,26 +169,3 @@ A Penrose tiling is an aperiodic tiling: it covers the plane without ever repeat
 
 MIT
 
-## Install
-
-```sh
-cargo add penrose-memory
-```
-
-or in Cargo.toml:
-
-```toml
-[dependencies]
-penrose-memory = "1.2.1"
-```
-
-Latest release: **1.2.1** — [docs.rs](https://docs.rs/penrose-memory) · [source](https://github.com/SuperInstance/penrose-memory) · [CHANGELOG](CHANGELOG.md)
-
-## Version history
-
-| Version | Released | What changed |
-|---|---|---|
-| 1.2.1 | 2026-12-25 | Released 2026-12-25. |
-| 1.2.0 | 2026-12-25 | The 2D projection keeps the sign of each component. `v` and `-v` used to land on the same point. With the next item, this left recall at cha |
-| 1.1.0 | 2026-05-23 | Released 2026-05-23. |
-| 1.0.0 | 2026-05-13 | Released 2026-05-13. |

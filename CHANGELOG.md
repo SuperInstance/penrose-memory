@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.2] - 2026-12-25
+
+### Documentation
+
+- README: one install section pointing at the current version, and a version history.
+
 ## [1.2.1] - 2026-12-25
 
 ### Documentation
