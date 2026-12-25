@@ -9,6 +9,8 @@
 **Avg snap distance:** 0.0207
 **Max snap distance:** 0.0532
 
+> These four methods are implemented in the script itself. None of them measures `PenroseMemory.recall`, which the script fills but does not query for this table; for that see "Measured recall" in the README. "Recall@k" here means the share of 50 queries whose single nearest sentence appears in the top k.
+
 ## Retrieval Comparison
 
 | Method | Recall@5 | Recall@10 | Recall@20 |

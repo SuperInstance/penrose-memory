@@ -1,7 +1,7 @@
 //! High-level fleet tiling API.
 //!
 //! Takes real agent embedding vectors, fits a PCA projection, and compiles
-//! an aperiodic tiling that assigns each agent to a unique tile.
+//! a cut-and-project point set, assigning each agent to its nearest point.
 
 use crate::cut_and_project::{CutAndProjectCompiler, TileCoord, TileType};
 
@@ -39,7 +39,14 @@ pub struct FleetTiling {
 /// 2. Runs cut-and-project with the learned projection.
 /// 3. Assigns each agent to the nearest compiled tile.
 ///
-/// Returns a `FleetTiling` with tile assignments for each agent.
+/// Returns a `FleetTiling` with tile assignments for each agent. Several agents
+/// can be assigned the same tile.
+///
+/// # Panics
+///
+/// If there are no agents, the embeddings have different lengths or fewer than
+/// 2 components, or the lattice needed is too large to scan (the cost grows as
+/// `(2r+1)^dim`, so this is only practical for a handful of dimensions).
 pub fn compile_fleet_tiling(agent_embeddings: &[Vec<f64>]) -> FleetTiling {
     assert!(
         !agent_embeddings.is_empty(),
@@ -48,13 +55,26 @@ pub fn compile_fleet_tiling(agent_embeddings: &[Vec<f64>]) -> FleetTiling {
 
     let source_dim = agent_embeddings[0].len();
     let target_dim = 2;
+    assert!(
+        source_dim >= target_dim,
+        "Agent embeddings need at least 2 components"
+    );
+    assert!(
+        agent_embeddings.iter().all(|e| e.len() == source_dim),
+        "Agent embeddings must all have the same length"
+    );
 
     // Build compiler with PCA projection learned from agent embeddings.
-    let compiler = CutAndProjectCompiler::new(source_dim, target_dim)
-        .with_pca_projection(agent_embeddings);
+    let compiler =
+        CutAndProjectCompiler::new(source_dim, target_dim).with_pca_projection(agent_embeddings);
 
     // Choose lattice range based on number of agents: enough tiles to cover.
-    let lattice_range = ((agent_embeddings.len() as f64).sqrt().ceil() as i32).max(3);
+    let wanted = ((agent_embeddings.len() as f64).sqrt().ceil() as i32).max(3);
+    // Cap the range so a large fleet does not ask for billions of points.
+    let lattice_range = (3..=wanted)
+        .rev()
+        .find(|&r| crate::cut_and_project::lattice_points(r, source_dim).is_some())
+        .unwrap_or(3);
 
     let tiles = compiler.compile(lattice_range);
 
@@ -99,8 +119,14 @@ pub fn compile_fleet_tiling(agent_embeddings: &[Vec<f64>]) -> FleetTiling {
         });
     }
 
-    let thick_count = tiles.iter().filter(|t| t.tile_type == TileType::Thick).count();
-    let thin_count = tiles.iter().filter(|t| t.tile_type == TileType::Thin).count();
+    let thick_count = tiles
+        .iter()
+        .filter(|t| t.tile_type == TileType::Thick)
+        .count();
+    let thin_count = tiles
+        .iter()
+        .filter(|t| t.tile_type == TileType::Thin)
+        .count();
     let thick_thin_ratio = if thin_count > 0 {
         thick_count as f64 / thin_count as f64
     } else if thick_count > 0 {

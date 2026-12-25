@@ -1,5 +1,7 @@
 # Penrose Memory — Architecture
 
+> **Design sketch, not documentation.** Most of the API described below (`Floor`, `Walker`, `recall_spline`, the LangChain store, persistence, spline recall latency) is not implemented, and its performance figures are estimates that were never measured. For what the code does, and measured recall, see the README.
+
 **Forgemaster ⚒️ | 2026-05-12**
 
 > Distance. Direction. The floor does the rest.
@@ -229,7 +231,7 @@ ALGORITHM:
 
 The acceptance window W is a thickened slab in perpendicular space. Its shape determines the tiling type (Penrose, Ammann-Beenker, etc.). For Penrose, W is a decagonal region.
 
-**Key experimental finding**: Random vectors don't compress well through cut-and-project. Neural embeddings DO work because they have low effective dimensionality — the model already compressed the information. The projection preserves what the model chose to keep.
+**Untested hypothesis**: neural embeddings have lower effective dimension than random vectors, so a fitted projection might keep more of their structure. Two dimensions is still very few; see the measured recall in the README.
 
 ### 3.5 Deflate (Dream Consolidation)
 
@@ -436,13 +438,9 @@ The tradeoff: you need to know the right spline (distance + heading). For blind 
                     └────────────┘      └──────────────┘
 ```
 
-### 6.2 Why Neural Embeddings Work
+### 6.2 Do Neural Embeddings Fare Better?
 
-**Experimental finding**: Random vectors lose ~95% of discriminative information through cut-and-project to 2D. Neural embeddings (OpenAI, Cohere, etc.) lose only ~5-15%.
-
-**Explanation**: Neural embeddings already live on a low-dimensional manifold within R^D. The model compressed the information during training. Cut-and-project preserves this manifold structure because the projection matrix can be aligned with the manifold's principal directions (via PCA or learned projection).
-
-**Implication**: Penrose Memory works as a **lossless compression** of what the model already compressed. The floor preserves the model's own compression, not raw information.
+Untested. They may have lower effective dimension than random vectors, so a fitted projection might keep more of their structure, but two dimensions is still very few. An earlier draft said they lose only ~5-15%; no experiment here supports that. The one in `examples/END-TO-END-RESULTS.md` (PCA to 2D, 200 sentences) found Recall@5 of 14% against full-space search.
 
 ### 6.3 Projection Matrix Options
 
@@ -633,7 +631,7 @@ python = ["pyo3"]                # Python bindings
 3. **Neighborhoods are unique.** Matching rules guarantee no two regions are identical.
 4. **Navigation costs two numbers.** Every query reduces to a sequence of (distance, heading) pairs.
 5. **Deflation is lossy but bounded.** XOR-merge or attention-weighted merge. Level increases.
-6. **Embeddings project cleanly.** Neural embeddings have low effective dimension. Random vectors don't.
+6. **Projection to 2D is very lossy.** See the measured recall in the README.
 7. **The fovea is small.** Context window reads a local region. The brain is the entire floor.
 
 ---

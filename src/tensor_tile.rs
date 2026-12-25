@@ -68,7 +68,7 @@ impl TensorTile {
         let a = (src[0].unsigned_abs() as f32).max(1.0) / 100.0;
         let b = src[1] as f32;
         let c = (src[2].unsigned_abs() as f32).max(1.0);
-        let d = src[3].unsigned_abs() as u32;
+        let d = src[3].unsigned_abs();
         let e = src[4] as f32;
 
         for i in 0..rows {
@@ -282,12 +282,7 @@ mod tests {
 
     #[test]
     fn test_tensor_tile_creation() {
-        let tile = TensorTile::new(
-            [1, 2, 3, 4, 5],
-            TileType::Thick,
-            0.0,
-            [1.0, 2.0],
-        );
+        let tile = TensorTile::new([1, 2, 3, 4, 5], TileType::Thick, 0.0, [1.0, 2.0]);
         assert_eq!(tile.tensor_shape, (5, 5));
         assert_eq!(tile.tensor.len(), 25);
         // All zeros initially.
@@ -296,12 +291,7 @@ mod tests {
 
     #[test]
     fn test_tensor_tile_creation_thin() {
-        let tile = TensorTile::new(
-            [1, 2, 3, 4, 5],
-            TileType::Thin,
-            0.0,
-            [0.0, 0.0],
-        );
+        let tile = TensorTile::new([1, 2, 3, 4, 5], TileType::Thin, 0.0, [0.0, 0.0]);
         assert_eq!(tile.tensor_shape, (3, 8));
         assert_eq!(tile.tensor.len(), 24);
     }
@@ -321,8 +311,7 @@ mod tests {
         let filled: Vec<Vec<f32>> = bases
             .iter()
             .map(|&coords| {
-                let mut tile =
-                    TensorTile::new(coords, TileType::Thick, 0.0, [0.0, 0.0]);
+                let mut tile = TensorTile::new(coords, TileType::Thick, 0.0, [0.0, 0.0]);
                 tile.fill_from_source();
                 tile.tensor.clone()
             })
@@ -342,12 +331,7 @@ mod tests {
 
     #[test]
     fn test_threshold_filter() {
-        let mut tile = TensorTile::new(
-            [5, 5, 5, 5, 5],
-            TileType::Thick,
-            0.0,
-            [0.0, 0.0],
-        );
+        let mut tile = TensorTile::new([5, 5, 5, 5, 5], TileType::Thick, 0.0, [0.0, 0.0]);
         tile.fill_from_source();
 
         // Remember which values were above/below 0.5.
@@ -357,9 +341,17 @@ mod tests {
         // Every value below 0.5 should now be 0.
         for (idx, &v) in tile.tensor.iter().enumerate() {
             if before[idx] < 0.5 {
-                assert_eq!(v, 0.0, "value {} was below threshold but not zeroed", before[idx]);
+                assert_eq!(
+                    v, 0.0,
+                    "value {} was below threshold but not zeroed",
+                    before[idx]
+                );
             } else {
-                assert_eq!(v, before[idx], "value {} was above threshold but changed", before[idx]);
+                assert_eq!(
+                    v, before[idx],
+                    "value {} was above threshold but changed",
+                    before[idx]
+                );
             }
         }
     }
@@ -395,8 +387,7 @@ mod tests {
     #[test]
     fn test_constraint_check_identical_vs_different() {
         // Two identical tiles: low mismatch.
-        let mut tile_a =
-            TensorTile::new([2, 2, 2, 2, 2], TileType::Thick, 0.0, [0.0, 0.0]);
+        let mut tile_a = TensorTile::new([2, 2, 2, 2, 2], TileType::Thick, 0.0, [0.0, 0.0]);
         tile_a.fill_from_source();
 
         // Clone for identical comparison.
@@ -407,8 +398,7 @@ mod tests {
         let mismatch_identical = tiling_identical.constraint_check();
 
         // Two very different tiles: higher mismatch.
-        let mut tile_c =
-            TensorTile::new([50, 50, 50, 50, 50], TileType::Thick, 0.0, [0.0, 0.0]);
+        let mut tile_c = TensorTile::new([50, 50, 50, 50, 50], TileType::Thick, 0.0, [0.0, 0.0]);
         tile_c.fill_from_source();
         let mut tile_d = tile_c.clone();
         tile_d.position = [0.5, 0.5];
@@ -427,8 +417,7 @@ mod tests {
 
     #[test]
     fn test_norms() {
-        let mut tile =
-            TensorTile::new([3, 3, 3, 3, 3], TileType::Thick, 0.0, [0.0, 0.0]);
+        let mut tile = TensorTile::new([3, 3, 3, 3, 3], TileType::Thick, 0.0, [0.0, 0.0]);
         tile.fill_from_source();
         let l1 = tile.l1_norm();
         let l2 = tile.l2_norm();
@@ -462,6 +451,9 @@ mod tests {
             .tiles
             .iter()
             .any(|t| t.tensor.iter().any(|&v| v != 0.0));
-        assert!(any_filled, "At least one tensor should have non-zero values");
+        assert!(
+            any_filled,
+            "At least one tensor should have non-zero values"
+        );
     }
 }

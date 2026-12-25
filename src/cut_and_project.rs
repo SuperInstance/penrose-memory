@@ -2,15 +2,29 @@
 //!
 //! Takes a high-dimensional lattice, defines an acceptance window in
 //! perpendicular space, and projects accepted lattice points to a
-//! lower-dimensional aperiodic tiling. The classic Penrose construction
-//! maps 5D → 2D via golden-angle rotations.
+//! lower-dimensional point set. The classic Penrose construction also maps
+//! 5D → 2D, but this module does not reproduce it: the window used here is not
+//! the Penrose acceptance domain, and [`TileType`] is a label computed from the
+//! lattice coordinates, not the shape of a rhomb.
 
 #[allow(dead_code)]
+// std has no GOLDEN_RATIO on the toolchains this crate supports.
+#[allow(clippy::approx_constant)]
 const PHI: f64 = 1.618033988749895;
 #[allow(dead_code)]
 const INV_PHI: f64 = 0.618033988749895;
 #[allow(dead_code)]
 const GOLDEN_ANGLE_RAD: f64 = 2.0 * std::f64::consts::PI / (PHI * PHI); // ≈ 2.399…
+
+/// Largest lattice cube [`CutAndProjectCompiler::compile`] will scan.
+const MAX_LATTICE_POINTS: u64 = 20_000_000;
+
+/// Number of points in `[-range, range]^dim`, or `None` above the limit.
+pub(crate) fn lattice_points(range: i32, dim: usize) -> Option<u64> {
+    let side = 2 * u64::from(range.max(0).unsigned_abs()) + 1;
+    side.checked_pow(u32::try_from(dim).ok()?)
+        .filter(|&n| n <= MAX_LATTICE_POINTS)
+}
 
 /// Tile type classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +71,9 @@ pub struct PenroseReport {
     pub passes: bool,
 }
 
+/// Predicate on perpendicular-space coordinates.
+type Window = Box<dyn Fn(&[f64]) -> bool>;
+
 /// Generalized cut-and-project compiler.
 pub struct CutAndProjectCompiler {
     pub(crate) source_dim: usize,
@@ -66,16 +83,13 @@ pub struct CutAndProjectCompiler {
     /// Perpendicular-space projection (computed from `projection`).
     pub(crate) perp_projection: Vec<Vec<f64>>,
     /// Acceptance window in perpendicular space.
-    pub(crate) window_fn: Box<dyn Fn(&[f64]) -> bool>,
+    pub(crate) window_fn: Window,
 }
 
 impl CutAndProjectCompiler {
     /// Create a new compiler with identity-ish projection (will be overridden).
     pub fn new(source_dim: usize, target_dim: usize) -> Self {
-        assert!(
-            target_dim <= source_dim,
-            "target_dim must be ≤ source_dim"
-        );
+        assert!(target_dim <= source_dim, "target_dim must be ≤ source_dim");
         // Start with zeros; caller should set a real projection.
         let projection = vec![vec![0.0; source_dim]; target_dim];
         let perp_dim = source_dim - target_dim;
@@ -107,9 +121,7 @@ impl CutAndProjectCompiler {
         // Default window: perpendicular-space coordinates within a strip of
         // half-width 1/φ centred on the origin.
         let hw = INV_PHI;
-        self.window_fn = Box::new(move |perp: &[f64]| {
-            perp.iter().all(|&v| v.abs() < hw)
-        });
+        self.window_fn = Box::new(move |perp: &[f64]| perp.iter().all(|&v| v.abs() < hw));
         self
     }
 
@@ -145,21 +157,15 @@ impl CutAndProjectCompiler {
             .map(|row| row.iter().enumerate().map(|(j, &v)| v - mean[j]).collect())
             .collect();
 
-        // Covariance matrix (d × d), upper triangle.
-        let mut cov = vec![vec![0.0; d]; d];
-        for row in &centered {
-            for i in 0..d {
-                for j in i..d {
-                    cov[i][j] += row[i] * row[j];
-                }
-            }
-        }
-        for i in 0..d {
-            for j in i..d {
-                cov[i][j] /= (n - 1).max(1) as f64;
-                cov[j][i] = cov[i][j];
-            }
-        }
+        // Covariance matrix (d × d).
+        let samples = (n - 1).max(1) as f64;
+        let cov: Vec<Vec<f64>> = (0..d)
+            .map(|i| {
+                (0..d)
+                    .map(|j| centered.iter().map(|r| r[i] * r[j]).sum::<f64>() / samples)
+                    .collect()
+            })
+            .collect();
 
         // Power iteration for each target component.
         let iters = 200;
@@ -167,21 +173,15 @@ impl CutAndProjectCompiler {
             let mut vec = vec![0.0; d];
             vec[comp % d] = 1.0;
             for _ in 0..iters {
-                let mut new_vec = vec![0.0; d];
-                for i in 0..d {
-                    for j in 0..d {
-                        new_vec[i] += cov[i][j] * vec[j];
-                    }
-                }
+                let mut new_vec: Vec<f64> = cov
+                    .iter()
+                    .map(|row| row.iter().zip(&vec).map(|(c, v)| c * v).sum())
+                    .collect();
                 // Deflate: subtract previously found components.
-                for prev in 0..comp {
-                    let dot: f64 = new_vec
-                        .iter()
-                        .zip(&self.projection[prev])
-                        .map(|(a, b)| a * b)
-                        .sum();
-                    for k in 0..d {
-                        new_vec[k] -= dot * self.projection[prev][k];
+                for found in self.projection.iter().take(comp) {
+                    let dot: f64 = new_vec.iter().zip(found).map(|(a, b)| a * b).sum();
+                    for (n, p) in new_vec.iter_mut().zip(found) {
+                        *n -= dot * p;
                     }
                 }
                 let norm = new_vec.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-12);
@@ -200,7 +200,7 @@ impl CutAndProjectCompiler {
         let perp_maxes = if perp_dim > 0 && !centered.is_empty() {
             let mut maxes = vec![0.0f64; perp_dim];
             for row in &centered {
-                let perp = self.project_perp(&row.iter().map(|&v| v).collect::<Vec<_>>());
+                let perp = self.project_perp(row);
                 for (k, &v) in perp.iter().enumerate() {
                     maxes[k] = maxes[k].max(v.abs());
                 }
@@ -210,23 +210,46 @@ impl CutAndProjectCompiler {
             vec![INV_PHI; perp_dim]
         };
         self.window_fn = Box::new(move |perp: &[f64]| {
-            perp.iter().enumerate().all(|(k, &v)| v.abs() <= perp_maxes.get(k).copied().unwrap_or(INV_PHI) * 1.5)
+            perp.iter()
+                .enumerate()
+                .all(|(k, &v)| v.abs() <= perp_maxes.get(k).copied().unwrap_or(INV_PHI) * 1.5)
         });
         self
     }
 
     /// Compile the tiling: scan a lattice cube, apply acceptance window,
     /// project accepted points.
+    ///
+    /// # Panics
+    ///
+    /// If the cube `[-lattice_range, lattice_range]^source_dim` holds more than
+    /// 20 million points.
     pub fn compile(&self, lattice_range: i32) -> Vec<TileCoord> {
+        assert!(
+            lattice_points(lattice_range, self.source_dim).is_some(),
+            "too many lattice points: range {lattice_range} in {} dimensions",
+            self.source_dim
+        );
         let mut tiles = Vec::new();
-        self.scan_lattice(&mut tiles, lattice_range, 0, &mut vec![0i32; self.source_dim]);
+        self.scan_lattice(
+            &mut tiles,
+            lattice_range,
+            0,
+            &mut vec![0i32; self.source_dim],
+        );
         tiles
     }
 
     /// Verify that the compiled tiling has Penrose-like properties.
     pub fn verify_penrose(&self, tiles: &[TileCoord]) -> PenroseReport {
-        let thick = tiles.iter().filter(|t| t.tile_type == TileType::Thick).count();
-        let thin = tiles.iter().filter(|t| t.tile_type == TileType::Thin).count();
+        let thick = tiles
+            .iter()
+            .filter(|t| t.tile_type == TileType::Thick)
+            .count();
+        let thin = tiles
+            .iter()
+            .filter(|t| t.tile_type == TileType::Thin)
+            .count();
         let total = thick + thin;
 
         // thick:thin ratio — should approach 1/φ ≈ 0.618.
@@ -402,7 +425,11 @@ impl CutAndProjectCompiler {
             }
         }
         let n = tiles.iter().take(500).count();
-        if n == 0 { 1.0 } else { matched as f64 / n as f64 }
+        if n == 0 {
+            1.0
+        } else {
+            matched as f64 / n as f64
+        }
     }
 
     /// Check that the tiling has no short-period repetition.
@@ -457,7 +484,11 @@ impl CutAndProjectCompiler {
                 }
             }
         }
-        if min_d == f64::INFINITY { 0.0 } else { min_d }
+        if min_d == f64::INFINITY {
+            0.0
+        } else {
+            min_d
+        }
     }
 }
 
@@ -479,7 +510,10 @@ mod tests {
         let mut compiler = CutAndProjectCompiler::new(5, 2).with_golden_projection();
         compiler.window_fn = Box::new(|_| false);
         let tiles = compiler.compile(3);
-        assert!(tiles.is_empty(), "Reject-all window should produce zero tiles");
+        assert!(
+            tiles.is_empty(),
+            "Reject-all window should produce zero tiles"
+        );
     }
 
     // 3. Tile types are Thick or Thin (never Rejected in output).
@@ -523,7 +557,10 @@ mod tests {
         let compiler = CutAndProjectCompiler::new(5, 2).with_golden_projection();
         let tiles = compiler.compile(6);
         let report = compiler.verify_penrose(&tiles);
-        assert!(report.aperiodic, "Cut-and-project tiles should be aperiodic");
+        assert!(
+            report.aperiodic,
+            "Cut-and-project tiles should be aperiodic"
+        );
     }
 
     // 7. PCA projection from synthetic data.
@@ -539,7 +576,10 @@ mod tests {
         let compiler = CutAndProjectCompiler::new(5, 2).with_pca_projection(&data);
         let tiles = compiler.compile(3);
         // PCA should find the plane of variation and produce tiles.
-        assert!(!tiles.is_empty(), "PCA projection should produce tiles from structured data");
+        assert!(
+            !tiles.is_empty(),
+            "PCA projection should produce tiles from structured data"
+        );
     }
 
     // 8. Increasing lattice range produces more tiles.
