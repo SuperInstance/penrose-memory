@@ -154,3 +154,27 @@ A Penrose tiling is an aperiodic tiling: it covers the plane without ever repeat
 ## License
 
 MIT
+
+## Install
+
+```sh
+cargo add penrose-memory
+```
+
+or in Cargo.toml:
+
+```toml
+[dependencies]
+penrose-memory = "1.2.1"
+```
+
+Latest release: **1.2.1** — [docs.rs](https://docs.rs/penrose-memory) · [source](https://github.com/SuperInstance/penrose-memory) · [CHANGELOG](CHANGELOG.md)
+
+## Version history
+
+| Version | Released | What changed |
+|---|---|---|
+| 1.2.1 | 2026-12-25 | Released 2026-12-25. |
+| 1.2.0 | 2026-12-25 | The 2D projection keeps the sign of each component. `v` and `-v` used to land on the same point. With the next item, this left recall at cha |
+| 1.1.0 | 2026-05-23 | Released 2026-05-23. |
+| 1.0.0 | 2026-05-13 | Released 2026-05-13. |

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.1] - 2026-12-25
+
+### Documentation
+
+- README: install instructions, the latest version, and a version history.
+
 ## 1.2.0 (unreleased; Python 0.2.0)
 
 - The 2D projection keeps the sign of each component. `v` and `-v` used to land on the same point. With the next item, this left recall at chance. Stored coordinates differ from 1.1.0.
