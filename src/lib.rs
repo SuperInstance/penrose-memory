@@ -24,6 +24,7 @@
 //! assert_eq!(results[0].content, 42);
 //! ```
 
+#![forbid(unsafe_code)]
 pub mod compiler;
 pub mod cut_and_project;
 pub mod tensor_tile;
